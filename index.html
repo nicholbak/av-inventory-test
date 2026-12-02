@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10283a">
+<title>AV Inventory Test</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f6f7;color:#172c3b;font:15px system-ui,-apple-system,sans-serif}
+header{background:#10283a;color:white;padding:22px 16px}
+header h1{margin:0;font-size:24px}
+header small{color:#b6cad6}
+main{max-width:850px;margin:auto;padding:15px}
+.notice{background:#fff3d6;color:#745000;padding:12px;border-radius:12px;margin-bottom:15px}
+.toolbar{display:flex;gap:9px;margin-bottom:14px}
+input{font:inherit;border:1px solid #bdccd3;border-radius:10px;padding:12px;min-width:0}
+#search{flex:1;width:100%}
+button{font:inherit;border:0;border-radius:10px;padding:11px;font-weight:700;cursor:pointer}
+.primary{background:#087c60;color:white}
+.tabs{display:flex;gap:9px;margin-bottom:14px}
+.tabs button{background:#e2eaf0}
+.tabs .active{background:#17384c;color:white}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:15px}
+.stat,.card{background:white;border:1px solid #dbe5e9;border-radius:14px;padding:14px}
+.stat strong{display:block;font-size:25px}
+.stat small{color:#657984}
+.grid{display:grid;gap:12px}
+.title{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.title b{font-size:17px}
+.pill{background:#e3f6ed;color:#146349;border-radius:30px;padding:7px 10px;font-weight:700;white-space:nowrap}
+.areas{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.area{background:#f4f8fa;border-radius:12px;padding:12px}
+.area label{display:block;font-size:12px;color:#627782;font-weight:700}
+.counter{display:grid;grid-template-columns:50px 1fr 50px;align-items:center;gap:8px;margin-top:8px}
+.counter output{text-align:center;font-size:29px;font-weight:800}
+.minus{background:#ffe1e4;color:#a52738;font-size:24px}
+.plus{background:#d5f5e6;color:#086d4d;font-size:24px}
+.history{padding:12px;border-bottom:1px solid #e2e9ec}
+.history small{color:#657984}
+.form{display:grid;gap:10px;margin-bottom:15px}
+.form label{font-weight:700}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.muted{color:#647985}
+.error{color:#a52738;font-weight:700}
+[hidden]{display:none!important}
+@media(max-width:480px){
+.areas{grid-template-columns:1fr}
+.stat strong{font-size:20px}
+.stat{padding:10px}
+.stat small{font-size:11px}
+}
+</style>
+</head>
+<body>
+
+<header>
+<h1>AV Inventory TEST</h1>
+<small>Mobile inventory prototype</small>
+</header>
+
+<main>
+<div class="notice">
+Demo only. No SharePoint connection or real inventory changes.
+</div>
+
+<div class="tabs">
+<button id="inventoryTab" class="active">Inventory</button>
+<button id="historyTab">History</button>
+</div>
+
+<section id="inventoryView">
+<div class="toolbar">
+<input id="search" placeholder="Search equipment...">
+<button id="addToggle" class="primary">+ Item</button>
+</div>
+
+<div id="addForm" class="card form" hidden>
+<label for="itemName">Item name</label>
+<input id="itemName" maxlength="100" placeholder="Equipment name">
+
+<div class="row">
+<div>
+<label for="qty1">Area 1 quantity</label>
+<input id="qty1" type="number" min="0" value="0" style="width:100%">
+</div>
+<div>
+<label for="qty2">Area 2 quantity</label>
+<input id="qty2" type="number" min="0" value="0" style="width:100%">
+</div>
+</div>
+
+<div id="error" class="error"></div>
+<button id="saveItem" class="primary">Save item</button>
+</div>
+
+<div id="stats" class="stats"></div>
+<div id="cards" class="grid"></div>
+</section>
+
+<section id="historyView" hidden>
+<div class="card">
+<strong>Recent changes</strong>
+<div id="logs"></div>
+</div>
+</section>
+
+<p class="muted" style="font-size:12px">
+Test data is stored in this browser only. It does not sync between devices.
+</p>
+</main>
+
+<script>
+(function(){
+"use strict";
+
+const initialItems=[
+{id:1,name:"Logitech Rally Mic Pod",a:12,b:6},
+{id:2,name:"HDMI Cable - 6 ft",a:24,b:11},
+{id:3,name:"Chief XTM1U Mount",a:2,b:1},
+{id:4,name:"Logitech Tap IP",a:7,b:0}
+];
+
+const storageKey="avInventoryPrototypeV1";
+let items=initialItems.map(x=>({...x}));
+let logs=[];
+let nextId=5;
+
+try{
+const saved=JSON.parse(localStorage.getItem(storageKey));
+if(saved&&Array.isArray(saved.items)&&Array.isArray(saved.logs)){
+items=saved.items;
+logs=saved.logs;
+nextId=Number(saved.nextId)||5;
+}
+}catch(e){}
+
+const $=id=>document.getElementById(id);
+
+function save(){
+try{
+localStorage.setItem(storageKey,JSON.stringify({items,logs,nextId}));
+}catch(e){}
+}
+
+function element(tag,className,text){
+const e=document.createElement(tag);
+if(className)e.className=className;
+if(text!==undefined)e.textContent=text;
+return e;
+}
+
+function render(){
+const a=items.reduce((s,x)=>s+x.a,0);
+const b=items.reduce((s,x)=>s+x.b,0);
+
+$("stats").replaceChildren(
+...[
+["Items",items.length],
+["Area 1",a],
+["Area 2",b]
+].map(([label,value])=>{
+const box=element("div","stat");
+box.append(
+element("strong","",String(value)),
+element("small","",label)
+);
+return box;
+})
+);
+
+const query=$("search").value.toLowerCase().trim();
+const filtered=items.filter(x=>x.name.toLowerCase().includes(query));
+const cards=$("cards");
+cards.replaceChildren();
+
+if(!filtered.length){
+cards.append(element("p","muted","No matching items."));
+}
+
+for(const item of filtered){
+const card=element("article","card");
+const title=element("div","title");
+
+title.append(
+element("b","",item.name),
+element("span","pill",String(item.a+item.b)+" total")
+);
+card.append(title);
+
+const areas=element("div","areas");
+
+for(const [key,label] of [["a","Storage Area 1"],["b","Storage Area 2"]]){
+const area=element("div","area");
+area.append(element("label","",label));
+
+const counter=element("div","counter");
+const minus=element("button","minus","−");
+const plus=element("button","plus","+");
+
+minus.type=plus.type="button";
+minus.disabled=item[key]===0;
+minus.setAttribute("aria-label","Remove one "+item.name+" from "+label);
+plus.setAttribute("aria-label","Add one "+item.name+" to "+label);
+
+minus.addEventListener("click",()=>adjust(item,key,-1));
+plus.addEventListener("click",()=>adjust(item,key,1));
+
+counter.append(
+minus,
+element("output","",String(item[key])),
+plus
+);
+area.append(counter);
+areas.append(area);
+}
+
+card.append(areas);
+cards.append(card);
+}
+
+const logList=$("logs");
+logList.replaceChildren();
+
+if(!logs.length){
+logList.append(element("p","muted","No changes yet."));
+}
+
+for(const log of logs.slice(0,50)){
+const row=element("div","history");
+row.append(
+element("div","",log.item+" · "+log.area+" · "+(log.delta>0?"+":"")+log.delta),
+element("small","",log.time)
+);
+logList.append(row);
+}
+}
+
+function adjust(item,key,delta){
+const value=item[key]+delta;
+if(value<0||value>100000)return;
+
+item[key]=value;
+logs.unshift({
+item:item.name,
+area:key==="a"?"Area 1":"Area 2",
+delta,
+time:new Date().toLocaleString()
+});
+logs=logs.slice(0,50);
+save();
+render();
+}
+
+$("search").addEventListener("input",render);
+
+$("addToggle").addEventListener("click",()=>{
+$("addForm").hidden=!$("addForm").hidden;
+});
+
+$("saveItem").addEventListener("click",()=>{
+const name=$("itemName").value.trim();
+const a=Number($("qty1").value);
+const b=Number($("qty2").value);
+
+if(!name||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)
+||a<0||b<0||a>100000||b>100000){
+$("error").textContent="Enter an item name and valid whole-number quantities.";
+return;
+}
+
+items.push({id:nextId++,name,a,b});
+$("itemName").value="";
+$("qty1").value="0";
+$("qty2").value="0";
+$("error").textContent="";
+$("addForm").hidden=true;
+save();
+render();
+});
+
+function showTab(history){
+$("inventoryView").hidden=history;
+$("historyView").hidden=!history;
+$("inventoryTab").classList.toggle("active",!history);
+$("historyTab").classList.toggle("active",history);
+render();
+}
+
+$("inventoryTab").addEventListener("click",()=>showTab(false));
+$("historyTab").addEventListener("click",()=>showTab(true));
+
+render();
+})();
+</script>
+</body>
+</html>
