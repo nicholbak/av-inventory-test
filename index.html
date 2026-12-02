@@ -211,4 +211,559 @@ try{
 const data=JSON.parse(localStorage.getItem(KEY));
 
 if(data&&Array.isArray(data.items)&&
-Array
+Array.isArray(data.transactions)&&
+Array.isArray(data.projects)){
+items=data.items;
+transactions=data.transactions;
+projects=data.projects;
+activeProject=data.activeProject||null;
+nextId=data.nextId||5;
+nextTransactionId=data.nextTransactionId||1;
+nextProjectId=data.nextProjectId||1;
+return;
+}
+
+// Preserve inventory from the previous prototype.
+const old=JSON.parse(localStorage.getItem(OLD_KEY));
+if(old&&Array.isArray(old.items)){
+items=old.items;
+nextId=old.nextId||5;
+
+if(Array.isArray(old.logs)){
+transactions=old.logs.map((log,i)=>({
+id:i+1,
+itemId:null,
+itemName:log.item,
+area:log.area==="Area 1"?"a":"b",
+delta:log.delta,
+projectId:null,
+time:log.time,
+legacy:true
+}));
+nextTransactionId=transactions.length+1;
+}
+save();
+}
+}catch(e){
+lastError="Saved data could not be loaded.";
+}
+}
+
+function projectTransactions(id){
+return transactions.filter(t=>t.projectId===id);
+}
+
+function closeProject(auto=false){
+if(!activeProject)return;
+const p=projects.find(x=>x.id===activeProject.id);
+if(p){
+p.status="finished";
+p.finishedAt=Date.now();
+p.autoFinished=auto;
+}
+activeProject=null;
+showProjectChanges=false;
+finishOpen=false;
+save();
+}
+
+function checkTimeout(){
+if(!activeProject)return;
+if(Date.now()-activeProject.lastActivity>=TIMEOUT){
+closeProject(true);
+}
+}
+
+function startProject(name,notes){
+checkTimeout();
+if(activeProject)return;
+
+const p={
+id:nextProjectId++,
+name:name.trim(),
+notes:notes.trim(),
+startedAt:Date.now(),
+finishedAt:null,
+status:"active",
+autoFinished:false
+};
+
+projects.unshift(p);
+activeProject={id:p.id,lastActivity:Date.now()};
+projectFormOpen=false;
+save();
+render();
+}
+
+function adjust(item,area,delta){
+checkTimeout();
+
+const value=item[area]+delta;
+if(!validQty(value))return;
+
+const previous=item[area];
+item[area]=value;
+
+const transaction={
+id:nextTransactionId++,
+itemId:item.id,
+itemName:item.name,
+area,
+delta,
+projectId:activeProject?activeProject.id:null,
+time:new Date().toISOString(),
+undone:false
+};
+
+transactions.unshift(transaction);
+
+if(activeProject){
+activeProject.lastActivity=Date.now();
+}
+
+if(!save()){
+item[area]=previous;
+transactions.shift();
+nextTransactionId--;
+render();
+return;
+}
+
+render();
+}
+
+function undoLast(){
+checkTimeout();
+
+const t=transactions.find(x=>!x.undone&&!x.legacy);
+if(!t)return;
+
+const item=items.find(x=>x.id===t.itemId);
+if(!item)return;
+
+const value=item[t.area]-t.delta;
+if(!validQty(value)){
+lastError="Cannot undo: the resulting quantity would be invalid.";
+render();
+return;
+}
+
+const previous=item[t.area];
+item[t.area]=value;
+t.undone=true;
+t.undoneAt=new Date().toISOString();
+
+if(activeProject){
+activeProject.lastActivity=Date.now();
+}
+
+if(!save()){
+item[t.area]=previous;
+t.undone=false;
+delete t.undoneAt;
+}
+render();
+}
+
+function formatTime(value){
+const d=new Date(value);
+return Number.isNaN(d.getTime())?String(value):
+d.toLocaleString();
+}
+
+function effectiveTransactions(id){
+return projectTransactions(id).filter(t=>!t.undone);
+}
+
+function summaryRows(list){
+const map=new Map();
+
+for(const t of list){
+if(t.undone)continue;
+const key=t.itemName+"|"+t.area;
+map.set(key,(map.get(key)||0)+t.delta);
+}
+
+return [...map.entries()].map(([key,value])=>{
+const [name,area]=key.split("|");
+return {name,area,value};
+}).filter(x=>x.value!==0);
+}
+
+function renderSummary(container,list){
+const rows=summaryRows(list);
+container.replaceChildren();
+
+if(!rows.length){
+container.append(el("p","muted","No net inventory changes."));
+return;
+}
+
+for(const row of rows){
+const line=el("div","summary-line");
+line.append(
+el("span","",row.name+" · "+(row.area==="a"?"Area 1":"Area 2")),
+el("strong","",(row.value>0?"+":"")+row.value)
+);
+container.append(line);
+}
+}
+
+function renderProject(){
+const target=$("projectArea");
+target.replaceChildren();
+
+if(!activeProject){
+const card=el("div","card");
+card.append(button("+ Start Project","primary",()=>{
+projectFormOpen=!projectFormOpen;
+renderProject();
+}));
+
+if(projectFormOpen){
+const form=el("div","form");
+form.style.marginTop="12px";
+
+const label=el("label","","Project name / description");
+const name=el("input");
+name.placeholder="e.g. Conference Room 1520 Upgrade";
+name.maxLength=120;
+
+const noteLabel=el("label","","Optional notes");
+const notes=el("textarea");
+notes.placeholder="Additional details, if needed";
+notes.maxLength=1000;
+
+const error=el("div","error");
+const actions=el("div","actions");
+
+actions.append(
+button("Start","primary",()=>{
+if(!name.value.trim()){
+error.textContent="Please enter a project name.";
+return;
+}
+startProject(name.value,notes.value);
+}),
+button("Cancel","secondary",()=>{
+projectFormOpen=false;
+renderProject();
+})
+);
+
+form.append(label,name,noteLabel,notes,error,actions);
+card.append(form);
+}
+
+target.append(card);
+return;
+}
+
+const p=projects.find(x=>x.id===activeProject.id);
+if(!p)return;
+
+const list=projectTransactions(p.id);
+const effective=list.filter(x=>!x.undone);
+const units=effective.reduce((s,x)=>s+Math.abs(x.delta),0);
+const unique=new Set(effective.map(x=>x.itemId)).size;
+
+const card=el("div","project");
+card.append(
+el("h3","","● Active Project: "+p.name),
+el("small","",units+" adjustments · "+unique+" different items")
+);
+
+if(p.notes){
+card.append(el("p","",p.notes));
+}
+
+const actions=el("div","actions");
+
+actions.append(
+button(showProjectChanges?"Hide Changes":"View Changes","secondary",()=>{
+showProjectChanges=!showProjectChanges;
+finishOpen=false;
+renderProject();
+}),
+button("Finish Project","primary",()=>{
+finishOpen=true;
+showProjectChanges=false;
+renderProject();
+})
+);
+
+card.append(actions);
+
+if(showProjectChanges){
+const details=el("div","card");
+details.style.marginTop="12px";
+details.append(el("strong","","Current project changes"));
+const rows=el("div");
+renderSummary(rows,list);
+details.append(rows);
+card.append(details);
+}
+
+if(finishOpen){
+const panel=el("div","card");
+panel.style.marginTop="12px";
+panel.append(el("h3","","Finish this project?"));
+panel.append(el("p","muted","Inventory changes have already been saved. Finishing only closes this project session."));
+
+const rows=el("div");
+renderSummary(rows,list);
+panel.append(rows);
+
+const controls=el("div","actions");
+controls.style.marginTop="12px";
+
+controls.append(
+button("Finish & Save","primary",()=>{
+closeProject(false);
+render();
+}),
+button("Continue Editing","secondary",()=>{
+finishOpen=false;
+renderProject();
+})
+);
+
+panel.append(controls);
+card.append(panel);
+}
+
+target.append(card);
+}
+
+function renderInventory(){
+renderProject();
+
+const a=items.reduce((s,x)=>s+x.a,0);
+const b=items.reduce((s,x)=>s+x.b,0);
+
+$("stats").replaceChildren(
+...[
+["Items",items.length],
+["Area 1",a],
+["Area 2",b]
+].map(([label,value])=>{
+const box=el("div","stat");
+box.append(
+el("strong","",value),
+el("small","",label)
+);
+return box;
+})
+);
+
+const query=$("search").value.toLowerCase().trim();
+const filtered=items.filter(x=>x.name.toLowerCase().includes(query));
+const cards=$("cards");
+cards.replaceChildren();
+
+if(!filtered.length){
+cards.append(el("p","muted","No matching items."));
+}
+
+for(const item of filtered){
+const card=el("article","card");
+const title=el("div","title");
+
+title.append(
+el("b","",item.name),
+el("span","pill",(item.a+item.b)+" total")
+);
+card.append(title);
+
+const areas=el("div","areas");
+
+for(const [key,label] of [["a","Storage Area 1"],["b","Storage Area 2"]]){
+const area=el("div","area");
+area.append(el("label","",label));
+
+const counter=el("div","counter");
+
+const minus=button("−","minus",()=>adjust(item,key,-1));
+const plus=button("+","plus",()=>adjust(item,key,1));
+
+minus.disabled=item[key]===0;
+minus.setAttribute("aria-label","Remove one "+item.name+" from "+label);
+plus.setAttribute("aria-label","Add one "+item.name+" to "+label);
+
+counter.append(
+minus,
+el("output","",item[key]),
+plus
+);
+
+area.append(counter);
+areas.append(area);
+}
+
+card.append(areas);
+cards.append(card);
+}
+}
+
+function renderHistory(){
+const target=$("historyContent");
+target.replaceChildren();
+
+const latest=transactions.find(x=>!x.undone&&!x.legacy);
+
+if(latest){
+const toolbar=el("div","actions");
+toolbar.append(button("↶ Undo Last Adjustment","secondary",undoLast));
+target.append(toolbar);
+}
+
+const completed=projects.filter(x=>x.status==="finished");
+
+if(completed.length){
+target.append(el("h3","","Projects"));
+
+for(const p of completed){
+const card=el("div","card project-history");
+const details=el("details");
+const summary=el("summary","",p.name);
+
+const list=projectTransactions(p.id);
+const valid=list.filter(x=>!x.undone);
+
+summary.append(
+el("div","muted",
+formatTime(p.finishedAt)+
+(p.autoFinished?" · Auto-finished":"")+
+" · "+valid.length+" transactions")
+);
+
+details.append(summary);
+
+if(p.notes){
+details.append(el("p","muted",p.notes));
+}
+
+const rows=el("div");
+renderSummary(rows,list);
+details.append(rows);
+
+const individual=el("details");
+individual.append(el("summary","","Individual transactions"));
+
+for(const t of list){
+const line=el("div","history");
+line.append(
+el("div","",
+t.itemName+" · "+(t.area==="a"?"Area 1":"Area 2")+
+" · "+(t.delta>0?"+":"")+t.delta+
+(t.undone?" (undone)":"")),
+el("small","",formatTime(t.time))
+);
+individual.append(line);
+}
+
+details.append(individual);
+card.append(details);
+target.append(card);
+}
+}
+
+target.append(el("h3","","Other Transactions"));
+
+const standalone=transactions.filter(t=>t.projectId===null);
+
+if(!standalone.length){
+target.append(el("p","muted","No standalone transactions yet."));
+}
+
+const card=el("div","card");
+
+for(const t of standalone.slice(0,100)){
+const row=el("div","history");
+row.append(
+el("div","",
+t.itemName+" · "+(t.area==="a"?"Area 1":"Area 2")+
+" · "+(t.delta>0?"+":"")+t.delta+
+(t.undone?" (undone)":"")),
+el("small","",formatTime(t.time))
+);
+card.append(row);
+}
+
+if(standalone.length)target.append(card);
+}
+
+function render(){
+checkTimeout();
+
+$("inventoryView").hidden=currentTab!=="inventory";
+$("historyView").hidden=currentTab!=="history";
+
+$("inventoryTab").classList.toggle("active",currentTab==="inventory");
+$("historyTab").classList.toggle("active",currentTab==="history");
+
+renderInventory();
+renderHistory();
+
+if(lastError){
+console.warn(lastError);
+}
+}
+
+$("search").addEventListener("input",renderInventory);
+
+$("addToggle").addEventListener("click",()=>{
+$("addForm").hidden=!$("addForm").hidden;
+});
+
+$("saveItem").addEventListener("click",()=>{
+const name=$("itemName").value.trim();
+const a=Number($("qty1").value);
+const b=Number($("qty2").value);
+
+if(!name||!validQty(a)||!validQty(b)){
+$("itemError").textContent="Enter a name and valid whole-number quantities.";
+return;
+}
+
+items.push({id:nextId++,name,a,b});
+$("itemName").value="";
+$("qty1").value="0";
+$("qty2").value="0";
+$("itemError").textContent="";
+$("addForm").hidden=true;
+save();
+render();
+});
+
+$("inventoryTab").addEventListener("click",()=>{
+currentTab="inventory";
+render();
+});
+
+$("historyTab").addEventListener("click",()=>{
+currentTab="history";
+render();
+});
+
+document.addEventListener("visibilitychange",()=>{
+if(!document.hidden)render();
+});
+
+window.addEventListener("focus",render);
+
+load();
+checkTimeout();
+render();
+
+setInterval(()=>{
+if(activeProject&&Date.now()-activeProject.lastActivity>=TIMEOUT){
+closeProject(true);
+render();
+}
+},30000);
+
+})();
+</script>
+</body>
+</html>
